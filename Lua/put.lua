@@ -1,4 +1,4 @@
-#!/usr/bin/env Lua
+#!/usr/bin/env lua
 -- GPL2+ Copyright 2026 by Sean Conner
 -- luacheck: ignore 611
 -- ************************************************************************
@@ -10,6 +10,7 @@
 --      408 Timed out
 --      422 Unprocess Entiry    entry-pre-hook failed
 --      500 Internal Server Error
+--      600 (non standard) client couldn't connect
 -- ************************************************************************
 
 local tls         = require "org.conman.net.tls"
@@ -21,7 +22,6 @@ local http        = require "org.conman.parsers.http-client"
 local getopt      = require "org.conman.getopt".getopt
 local ih          = require "org.conman.parsers.ih"
 local base64      = require "org.conman.base64"()
-local uurl        = require "url-util"
 local http_status = require "org.conman.const.http-response"
 local zlib        = require "zlib"
 
@@ -29,122 +29,59 @@ local headers     = ih.headers(ih.generic)
 
 magic:flags('mime')
 
--- ************************************************************************
+-- ***********************************************************************
 
 local function errmsg(...)
   io.stderr:write(string.format(...),'\n')
-  return 1
+  return false
 end
 
--- ************************************************************************
+-- ***********************************************************************
 
 local function msg(...)
   io.stdout:write(string.format(...),'\n')
 end
 
--- ************************************************************************
+-- ***********************************************************************
 
-local function request(conn,method,location,closef,user,mimetype,body)
-  local path do
-    if location.query then
-      path = string.format("%s?%s",location.path,location.query)
-    else
-      path = location.path
-    end
-  end
-  
-  conn:write(
-          string.format("%s %s HTTP/1.1\r\n",method,path),
-          string.format("Host: %s:%d\r\n",location.host,location.port),
-          "User-Agent: mod-blog-updater/4\r\n",
-          "Accept: */*\r\n"
-  )
-  
-  if mimetype then
-    conn:write(
-            string.format("Content-Type: %s\r\n",mimetype),
-            string.format("Content-Length: %d\r\n",#body)
-    )
-  end
-  
-  if closef then
-    conn:write("Connection: close\r\n")
-  end
-  
-  if user then
-    conn:write(string.format("Authorization: %s\r\n",user))
-  end
-  
-  conn:write("\r\n")
-  conn:flush()
-  
-  if body then
-    while #body > 0 do
-      local data = body:sub(1,1024)
-      conn:write(data)
-      conn:flush()
-      body = body:sub(1025,-1)
-    end
-  end
-  
-  local r   = conn:read("l")
-  local h   = conn:read("h")
-  local res = http.response:match(r)
-  local hdr = http.headers:match(h)
-  
-  if hdr['Content-Length'] then
-    body = conn:read(hdr['Content-Length'])
-  elseif hdr['Transfer-Encoding'] == 'chunked' then
-    body = ""
-    repeat
-      local line = conn:read("l")
-      if not line then break end
-      local len = tonumber(line,16)
-      if not len then break end
-      body = body .. (conn:read(len) or "")
-      conn:read("l")
-    until len == 0
+local function contents(filename)
+  local file,err = io.open(filename,'rb')
+  if file then
+    local body = file:read("*a")
+    file:close()
+    return body,magic(body,true)
   else
-    body = ""
+    return errmsg("%s: %s",filename,err)
   end
-  
-  if hdr['Content-Encoding'] == 'gzip' then
-    local s = zlib.inflate(body)
-    body    = s:read("*a")
-  end
-  
-  return res.status,body
 end
 
--- ************************************************************************
+-- ***********************************************************************
 
 local function loadentry(filename)
-  local f,err = io.open(filename,"r")
-  if not f then
-    errmsg("%s: %s",filename,err)
-    return
+  local body = contents(filename)
+  
+  if body then
+    if #body == 0 then
+      errmsg("%s: empty",filename);
+      os.exit(1,true)
+    end
+    
+    local hdrs = headers:match(body)
+    
+    if not hdrs then
+      errmsg("%s: not a proper entry",filename)
+      os.exit(1,true)
+    end
+    
+    if not hdrs['Date'] then
+      hdrs['Date'] = os.date("%Y/%m/%d")
+    end
+    
+    return body,hdrs['Date']
+  else
+    errmsg("%s: can't read file",filename)
+    os.exit(1,true)
   end
-  
-  local body = f:read("*a")
-  f:close()
-  
-  if #body == 0 then
-    errmsg("%s: empty",filename);
-    return
-  end
-  
-  local hdrs = headers:match(body)
-  
-  if not hdrs then
-    errmsg("%s: not a proper entry",filename)
-    return
-  end
-  
-  if not hdrs['Date'] then
-    hdrs['Date'] = os.date("%Y/%m/%d")
-  end
-  
-  return body,hdrs['Date']
 end
 
 -- ************************************************************************
@@ -162,6 +99,7 @@ end
 
 local CONF = "/home/spc/.config/mod-blog-put.config"
 local BLOG = 'default'
+local CONN = {}
 local BASEURL
 local USER
 
@@ -203,95 +141,167 @@ do
   end
   
   BASEURL = confenv[BLOG].url
-  USER    =  "BASIC "
-          .. base64:encode(string.format(
+  USER    = "BASIC "
+         .. base64:encode(string.format(
                "%s:%s",
                confenv[BLOG].user,confenv[BLOG].pass
              ))
 end
 
+-- ***********************************************************************
+
+local function request(method,location,hdr,body)
+  hdr = hdr or {}
+  
+  if type(location) == 'string' then
+    location = url:match(location)
+  end
+  
+  local key = location.host .. ":" .. location.port
+  local conn,err do
+    if CONN[key] then
+      conn = CONN[key]
+    else
+      if location.scheme == 'https' then
+        conn,err = tls.connect(location.host,location.port)
+      else
+        conn,err = tcp.connect(location.host,location.port)
+      end
+      
+      if not conn then
+        errmsg("%s: %s",location.host,err)
+        return 600
+      end
+      
+      CONN[key] = conn
+    end
+  end
+  
+  local path do
+    if location.query then
+      path = string.format("%s?%s",location.path,location.query)
+    else
+      path = location.path
+    end
+  end
+  
+  conn:write(
+        string.format("%s %s HTTP/1.1\r\n",method,path),
+        string.format("Host: %s:%d\r\n",location.host,location.port),
+        "User-Agent: mod-blog-updater/5\r\n",
+        "Accept: */*\r\n"
+  )
+  
+  for name,value in pairs(hdr) do
+    conn:write(string.format("%s: %s\r\n",name,value))
+  end
+  
+  conn:write("\r\n")
+  conn:flush()
+  
+  if body then
+    while #body > 0 do
+      local data = body:sub(1,1024)
+      conn:write(data)
+      conn:flush()
+      body = body:sub(1025,-1)
+    end
+  end
+  
+  local r    = conn:read("l")
+  local h    = conn:read("h")
+  local res  = http.response:match(r)
+  local shdr = http.headers:match(h)
+  
+  if shdr['Content-Length'] then
+    body = conn:read(shdr['Content-Length'])
+  elseif shdr['Transfer-Encoding'] == 'chunked' then
+    body = ""
+    repeat
+      local line = conn:read("l")
+      if not line then break end
+      local len = tonumber(line,16)
+      if not len then break end
+      body = body .. (conn:read(len) or "")
+      conn:read("l")
+    until len == 0
+  else
+    body = ""
+  end
+  
+  if shdr['Content-Encoding'] == 'gzip' then
+    local s = zlib.inflate(body)
+    body    = s:read("*a")
+  end
+  
+  if hdr['Connection'] then
+    conn:close()
+    CONN[key] = nil
+  end
+  
+  return res.status,body
+end
+
 -- ************************************************************************
 
-local body,date = loadentry(arg[fi])
+local function GET(closef,location)
+  msg("GET %q",location)
+  
+  local hdr
+  if closef then
+    hdr = { ['Connection'] = 'close' }
+  end
+  
+  local status,body = request("GET",location,hdr)
+  if status ~= http_status.SUCCESS.OKAY then
+    errmsg("GET failed: %d %q",status,location)
+    os.exit(1,true)
+  end
+  
+  return body
+end
 
-if not body then
+-- ***********************************************************************
+
+local function PUT(closef,location,body,mime)
+  msg("PUT %q (%d)",location,#body)
+  
+  local hdr =
+  {
+    ['Authorization']  = USER,
+    ['Content-Type']   = mime,
+    ['Content-Length'] = #body,
+  }
+  
+  if closef then
+    hdr['Connection'] = 'close'
+  end
+  
+  local status = request("PUT",location,hdr,body)
+  if status ~= http_status.SUCCESS.CREATED then
+    return errmsg("PUT failed: %d %q",status,location)
+  end
+  return true
+end
+
+-- ***********************************************************************
+
+local entry,date = loadentry(arg[fi])
+local location   = GET(false,BASEURL .. "?cmd=next&date=" .. date)
+
+if not PUT(fi == #arg,location,entry,'application/mod_blog') then
   os.exit(1,true)
 end
-
-local base = url:match(BASEURL)
-
-local conn,err do
-  if base.scheme == 'https' then
-    conn,err = tls.connect(base.host,base.port)
-  else
-    conn,err = tcp.connect(base.host,base.port)
-  end
-end
-
-if not conn then
-  os.exit(errmsg("%s: %s",base.host,err),true)
-end
-
--- --------------------------------
--- Get next entry URL
--- --------------------------------
-
-base.query = "cmd=next&date=" .. date
-
-msg("GET %q",uurl.toa(base))
-local status,newurl = request(conn,"GET",base)
-
-if status ~= http_status.SUCCESS.OKAY then
-  os.exit(errmsg("%d %q",status,uurl.toa(base)),true)
-end
-
-local location = url:match(newurl)
-
--- ------------------------------------------
--- PUT the new entry
--- ------------------------------------------
-
-msg("PUT %q (%d)",uurl.toa(location),#body)
-status = request(conn,"PUT",location,fi == #arg,USER,"application/mod_blog",body)
-if status ~= http_status.SUCCESS.CREATED then
-  os.exit(errmsg("PUT: %d %q",status,uurl.toa(location)),true)
-end
-
--- -----------------------------------
--- PUT any other files specified
--- -----------------------------------
 
 local excode = 0
 
 if fi < #arg then
-  base.query = "cmd=path&date=" .. date
+  location = GET(false,BASEURL .. "?cmd=path&date=" .. date)
   
-  msg("GET %q",uurl.toa(base))
-  status,newurl = request(conn,"GET",base)
-  
-  if status ~= http_status.SUCCESS.OKAY then
-    os.exit(errmsg("%d %q",status,uurl.toa(base)),true)
-  end
-  
-  location = url:match(newurl)
-  
-  for i = fi + 1 , #arg do
-    local f,err2 = io.open(arg[i],"rb")
-    if f then
-      body = f:read("*a")
-      f:close()
-      
-      local pathf     = url:match(fsys.basename(arg[i]))
-      local locationf = uurl.merge(location,pathf)
-      
-      msg("PUT %q (%d)",uurl.toa(locationf),#body)
-      status = request(conn,"PUT",locationf,i==#arg,USER,magic(body,true),body)
-      
-      if status ~= http_status.SUCCESS.CREATED then
-        excode = errmsg("PUT: %d %q",status,uurl.toa(locationf))
-      end
-    else
-      excode = errmsg("%s: %s",arg[i],err2)
+  for i = fi+1 , #arg do
+    local data,mime = contents(arg[i])
+    if not PUT(i == #arg,location .. fsys.basename(arg[i]),data,mime) then
+      excode = excode + 1
     end
   end
 end
