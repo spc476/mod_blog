@@ -244,15 +244,10 @@ end
 
 -- ************************************************************************
 
-local function GET(closef,location)
+local function GET(location)
   msg("GET %q",location)
   
-  local hdr
-  if closef then
-    hdr = { ['Connection'] = 'close' }
-  end
-  
-  local status,body = request("GET",location,hdr)
+  local status,body = request("GET",location)
   if status ~= http_status.SUCCESS.OKAY then
     errmsg("GET failed: %d %q",status,location)
     os.exit(1,true)
@@ -287,7 +282,7 @@ end
 -- ***********************************************************************
 
 local entry,date = loadentry(arg[fi])
-local location   = GET(false,BASEURL .. "?cmd=next&date=" .. date)
+local location   = GET(BASEURL .. "?cmd=next&date=" .. date)
 
 if not PUT(fi == #arg,location,entry,'application/mod_blog') then
   os.exit(1,true)
@@ -296,7 +291,7 @@ end
 local excode = 0
 
 if fi < #arg then
-  location = GET(false,BASEURL .. "?cmd=path&date=" .. date)
+  location = GET(BASEURL .. "?cmd=path&date=" .. date)
   
   for i = fi+1 , #arg do
     local data,mime = contents(arg[i])
