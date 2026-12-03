@@ -23,7 +23,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <locale.h>
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -731,8 +730,6 @@ static bool config_read(char const *conf,Blog *blog)
     return false;
   }
   
-  luaL_openlibs(blog->config.L);
-  
   rc = luaL_loadfile(blog->config.L,conf);
   if (rc != LUA_OK)
   {
@@ -774,13 +771,6 @@ static bool config_read(char const *conf,Blog *blog)
   ;------------------------------------------------------------------------*/
   
   lua_gc(blog->config.L,LUA_GCSTOP);
-  
-  /*------------------------------------------------------------------------
-  ; Ensure that searches are using the C locale, because we give the config
-  ; file the full access to Lua, including os.setlocale().
-  ;-------------------------------------------------------------------------*/
-  
-  setlocale(LC_COLLATE,"C");
   
   /*-----------------------------------------------------------------------
   ; Some items aren't optional, so let Lua do the error checking for us and

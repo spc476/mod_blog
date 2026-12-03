@@ -21,6 +21,7 @@
 *************************************************************************/
 
 #include <stdlib.h>
+#include <locale.h>
 #include <cgilib8/crashreport.h>
 #include "main.h"
 
@@ -28,6 +29,7 @@
 
 int main(int argc,char *argv[])
 {
+  setlocale(LC_ALL,"");
   crashreport_args(argc,argv,true);
   crashreport_core();
   
