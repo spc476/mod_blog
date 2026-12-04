@@ -23,7 +23,7 @@
 VERSION := $(shell git describe --tag)
 
 ifeq ($(VERSION),)
-  VERSION=v79
+  VERSION=v80
 endif
 
 CC      = gcc -std=c99 -Wall -Wextra -pedantic -Wwrite-strings -fmerge-all-constants

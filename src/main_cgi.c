@@ -312,7 +312,7 @@ static int cmd_cgi_get_next(Cgi cgi,Blog *blog,Request *req)
   len = snprintf(
             buf,
             sizeof(buf),
-            "%s%04d/%02d/%02d.%zu",
+            "%s%04d/%02d/%02d.%d",
             blog->config.url,
             when.year,
             when.month,
